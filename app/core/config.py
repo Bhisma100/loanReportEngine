@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     DATABASE_SCHEMA: str
 
     WORKER_COUNT: int = 3
+    WORKER_POLL_INTERVAL_SECONDS: int = 5
     FETCH_CHUNK_SIZE: int = 10000
     REPORT_STORAGE_PATH: str = "./reports"
 

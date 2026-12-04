@@ -1,10 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
+import threading
 from sqlalchemy import update,func
 
 from app.workers.job_manager import claim_next_job
 from app.database.connection import SessionLocal
 from app.models.report_request import ReportRequest
 from app.services.csv_generator import generate_loan_register_csv
+from app.core.config import settings
 
 
 
@@ -63,37 +65,75 @@ def process_job(job:dict):
             )
 
 
-def worker(worker_number: int):
+def worker(worker_number: int,stop_event:threading.Event,poll_interval:int):
 
-    worker_id = f"WORKER-{worker_number}"
+    worker_id = f"WORKER: {worker_number}"
 
-    print(f"{worker_id} started")
+    print(f"{worker_id} started and waiting for the job")
 
-    job = claim_next_job(worker_id)
+    while not stop_event.is_set():
+        try:
+            job = claim_next_job(worker_id)
 
-    if job is None:
-        print(f"{worker_id}:No pending jobs found")
-        return
+            if job is None:
+                # print(f"{worker_id}:No pending jobs found")
+                # return
+                stop_event.wait(poll_interval)
+                continue
 
-    print(f"{worker_id} claimed job the request id is {job['request_id']}")
-    print(f"Report:{job['report_name']}")
-    print(f"Parameter:{job['parameters']}")
+            print(f"{worker_id} claimed job the request id is {job['request_id']}")
+            print(f"Report:{job['report_name']}")
+            print(f"Parameter:{job['parameters']}")
 
-    process_job(job)
+            process_job(job)
 
-    print(f"Process has finished:{worker_id}")
+            print(f"Process has finished:{worker_id}")
+        except Exception as exc:
+
+            print(f"{worker_id} encounter an error: {exc}")
+
+            stop_event.wait(poll_interval)
 
     
 
 
-def start_workers(worker_count:int = 2):
+def start_workers(worker_count:int = None,poll_interval:int=None):
 
-    with ThreadPoolExecutor(max_workers=worker_count,thread_name_prefix="ReportWorker") as executor:
+    worker_count = settings.WORKER_COUNT or worker_count
+    poll_interval = poll_interval if poll_interval is not None else settings.WORKER_POLL_INTERVAL_SECONDS
 
-        futures = [executor.submit(worker,i+1) for i in range(worker_count)]
+    stop_event = threading.Event()
 
-        for future in futures:
-            future.result()
+    # with ThreadPoolExecutor(max_workers=worker_count,thread_name_prefix="ReportWorker") as executor:
+    executor = ThreadPoolExecutor(max_workers=worker_count,thread_name_prefix="ReportWorker")
+
+    print("=" * 50)
+    print("LOAN REPORT WORKER ENGINE STARTED")
+    print(f"Workers: {worker_count}")
+    print(f"Polling interval: {poll_interval} seconds")
+    print("=" * 50)
+
+    try:
+        for i in range(worker_count):
+            executor.submit(worker,i+1,stop_event,poll_interval)
+
+        stop_event.wait()    
+
+    except KeyboardInterrupt:
+
+        print("\nShutdown signal received")
+    finally:
+        print("Stopping workers....")
+
+        stop_event.set()
+
+        executor.shutdown(wait=True)
+
+        print("All worker have stopped")
+
+    # futures = [executor.submit(worker,i+1) for i in range(worker_count)]
+    # for future in futures:
+    #     future.result()
 
 if __name__ == "__main__":
 
